@@ -1,0 +1,24 @@
+{
+  "name": "api-monitor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Serverless API testing and monitoring service (course project). Phase 1: local core.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "playwright test",
+    "demo": "tsx scripts/demo.ts"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^22.20.7",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}
