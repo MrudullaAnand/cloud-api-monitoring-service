@@ -46,4 +46,17 @@ No AI/LLM features anywhere. Everything must be free-tier friendly.
 9. Pricing and README
 
 ## Progress log
-- Phase 1: in progress.
+- **Phase 1 (done, 2026-11-25): local core, no AWS.**
+  - `src/core/`: types, ssrf, runner, store, queue, notifier, dispatcher, worker, stats, templates, logger.
+  - `src/dev/fixture-server.ts` (local test server), `scripts/demo.ts`, 101 tests in `tests/`.
+  - Guide: `docs/phase-1-code-guide.md` (file-by-file, walk-through, AWS mapping, trade-offs).
+  - Decisions to remember:
+    - `allowPrivate=true` is for tests/demo only; link-local (169.254/16, fe80::/10) is ALWAYS blocked.
+    - `dispatch(now, deps)` and `processJob(message, deps)` take dependencies as arguments.
+    - The worker deletes the job LAST; errors leave it on the queue (retry, then DLQ after 3 receives).
+    - nextRunAt = slot start + interval; `claimSlot(checkId, slot)` prevents double queueing.
+    - `expiresAt` is Unix seconds (DynamoDB TTL); other timestamps are ISO strings.
+  - Open items for later phases: enforce the 10-check limit in the API (Phase 2); DNS-rebinding fix
+    (pin the checked IP) and idempotent results keyed by checkId#slot (Phase 4); a DynamoDB index
+    for due checks instead of a scan (Phase 3/4).
+- Phase 2: not started.
