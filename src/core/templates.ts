@@ -1,7 +1,8 @@
 // Ready-made check templates so users do not have to write rules from scratch.
 import { CheckInputSchema, type CheckInput, type IntervalMinutes, type Rule } from "./types.js";
 
-export type TemplateId = "health-check" | "json-field-equals" | "fast-response" | "auth-endpoint";
+export const TEMPLATE_IDS = ["health-check", "json-field-equals", "fast-response", "auth-endpoint"] as const;
+export type TemplateId = (typeof TEMPLATE_IDS)[number];
 
 export interface CheckTemplate {
   id: TemplateId;
