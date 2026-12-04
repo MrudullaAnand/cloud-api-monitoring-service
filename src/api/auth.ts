@@ -68,3 +68,13 @@ export async function ensureActiveAccount(caller: Caller, store: Store, now: Dat
   if (user.disabled) throw new ApiError(403, "account_disabled", "Your account is disabled. Contact an admin.");
   return user;
 }
+
+/** The usual first line of a user route: valid claims, right group, account not disabled. */
+export async function requireActiveUser(event: ApiEvent, store: Store, now: Date): Promise<User> {
+  return ensureActiveAccount(requireUser(event), store, now);
+}
+
+/** The usual first line of an admin route. */
+export async function requireActiveAdmin(event: ApiEvent, store: Store, now: Date): Promise<User> {
+  return ensureActiveAccount(requireAdmin(event), store, now);
+}
