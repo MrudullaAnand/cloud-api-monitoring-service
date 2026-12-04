@@ -10,7 +10,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "playwright test",
-    "demo": "tsx scripts/demo.ts"
+    "demo": "tsx scripts/demo.ts",
+    "dev": "tsx src/api/server.ts",
+    "test:api": "playwright test tests/api"
   },
   "dependencies": {
     "zod": "^4.6.7"
