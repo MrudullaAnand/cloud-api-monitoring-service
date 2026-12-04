@@ -26,7 +26,10 @@ No AI/LLM features anywhere. Everything must be free-tier friendly.
 ## Code rules
 - Node 22, TypeScript (strict, ESM, `NodeNext` imports with `.js` extensions), zod for validation.
 - `@playwright/test` is the test runner (plain Node tests and API tests; no browsers installed).
-- `tsx` runs scripts. Commands: `npm run typecheck`, `npm test`, `npm run demo`.
+- `tsx` runs scripts. Commands: `npm run typecheck`, `npm test`, `npm run test:api`, `npm run demo`,
+  `npm run dev` (needs `DEV_AUTH=true`).
+- API handlers (`src/api/`) take an API Gateway proxy event and return `{ statusCode, headers, body }`;
+  no web framework. Deps are injected via `createApi(deps)`.
 - Core logic lives in `src/core/` behind small interfaces (Store, Queue, Notifier) so in-memory
   versions can be swapped for DynamoDB, SQS and SNS later without touching business logic.
 - Small, typed functions; no clever abstractions; short comments only where the reason is not obvious.
@@ -56,7 +59,27 @@ No AI/LLM features anywhere. Everything must be free-tier friendly.
     - The worker deletes the job LAST; errors leave it on the queue (retry, then DLQ after 3 receives).
     - nextRunAt = slot start + interval; `claimSlot(checkId, slot)` prevents double queueing.
     - `expiresAt` is Unix seconds (DynamoDB TTL); other timestamps are ISO strings.
-  - Open items for later phases: enforce the 10-check limit in the API (Phase 2); DNS-rebinding fix
-    (pin the checked IP) and idempotent results keyed by checkId#slot (Phase 4); a DynamoDB index
-    for due checks instead of a scan (Phase 3/4).
-- Phase 2: not started.
+  - Open items for later phases: DNS-rebinding fix (pin the checked IP) in the runner phase;
+    a DynamoDB index for due checks instead of a scan (Phase 3/4).
+- **Phase 2 (done, 2026-12-04): local API with roles and tenant isolation, still no AWS.**
+  - `src/api/`: http (event/response, ApiError), auth (claims -> Caller), router, context (deps),
+    app (`createApi(deps)` = whole API as one function), checks, me, admin, server (dev only).
+  - 13 routes (see `docs/phase-2-code-guide.md` section 5); curl examples in `docs/api-examples.md`
+    (verified by `scripts/curl-examples.sh`). 204 tests total, 95 in `tests/api/` (`npm run test:api`).
+  - `npm run dev` needs `DEV_AUTH=true` (exactly); fake login header `x-dev-user: alice:user` /
+    `root:admin`; listens on 127.0.0.1; runs dispatcher + worker every minute.
+  - Decisions to remember:
+    - Identity ONLY from `requestContext.authorizer.claims` (sub, email, cognito:groups). No `#` in sub.
+    - Isolation: `loadOwnCheck` -> identical `404 check_not_found` for missing/other user's/malformed ids.
+    - Admin routes expose counts, flags and limits only, never check names/URLs/results.
+    - Error shape `{ error: { code, message } }`; unexpected errors -> generic 500 + log with requestId.
+    - Bodies validated with `.strict()` zod schemas (unknown fields like userId -> 400).
+    - Results keyed by userId#checkId#slot (Result has `slot`); worker skips a job whose result exists;
+      worker order: run -> count -> alert -> save result (done marker) -> delete job
+      (trade-off: rare duplicate alert rather than a missed alert).
+    - Disabled account -> 403 on every route; user record auto-created on first request.
+    - Queue interface has `depth()` and `deadLetterCount()`; dispatcher writes a "dispatcher" heartbeat.
+  - Open items: limit-check race (two parallel POSTs) -> DynamoDB conditional counter (Phase 3);
+    concurrent duplicate jobs -> conditional put on result (Phase 4); CORS headers (Phase 5);
+    admin health/list use scans (fine for course scale, revisit Phase 7).
+- Phase 3: not started (needs AWS account, AWS CLI, Terraform, budget alarm).
