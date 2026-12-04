@@ -29,6 +29,15 @@ export async function processJob(message: QueueMessage, deps: WorkerDeps): Promi
 
   try {
     log.info("job received", { receiveCount: message.receiveCount, slot: job.slot });
+
+    // A result for this check + slot means an earlier delivery of this same job already finished
+    // (SQS can deliver a message twice, or we crashed just before delete). Do not run, count or alert again.
+    if (await store.getResult(job.userId, job.checkId, job.slot)) {
+      await queue.delete(message.receiptHandle);
+      log.info("duplicate job skipped, result already saved for this slot");
+      return { status: "skipped", reason: "already processed for this slot" };
+    }
+
     const check = await store.getCheck(job.userId, job.checkId);
     const owner = await store.getUser(job.userId);
     const skip = skipReason(check, owner);
@@ -45,18 +54,22 @@ export async function processJob(message: QueueMessage, deps: WorkerDeps): Promi
       checkId: check.id,
       userId: check.userId,
       timestamp: startedAt.toISOString(),
+      slot: job.slot,
       ...outcome,
       correlationId: job.correlationId,
       expiresAt: resultExpiry(startedAt),
     };
 
-    await store.putResult(result);
     await store.incrementUsage(check.userId, monthKey(startedAt), "runs");
     if (!result.passed) {
       await notifier.publish(buildAlert(owner, check, result));
       await store.incrementUsage(check.userId, monthKey(startedAt), "alerts");
       log.warn("check failed, alert sent", { reason: result.reason, statusCode: result.statusCode });
     }
+
+    // The saved result is the "done" marker that the duplicate check above looks for, so it is
+    // written after the alert: a crash in between means a retry may alert twice, never zero times.
+    await store.putResult(result);
 
     // Delete LAST: if anything above throws, the job becomes visible again and is retried.
     await queue.delete(message.receiptHandle);

@@ -66,6 +66,8 @@ export const ResultSchema = z.object({
   checkId: z.string().min(1),
   userId: z.string().min(1),
   timestamp: z.iso.datetime(),
+  /** Slot of the job that produced this result. checkId + slot is the unique key, so a retried job overwrites. */
+  slot: z.iso.datetime(),
   passed: z.boolean(),
   /** null when no HTTP response arrived (timeout, DNS error, blocked target). */
   statusCode: z.number().int().nullable(),

@@ -11,6 +11,14 @@ export class UnsafeTargetError extends Error {
   }
 }
 
+/** The host name does not exist (or DNS is down). Not an attack, but we still cannot call it. */
+export class UnresolvableHostError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnresolvableHostError";
+  }
+}
+
 /** Private, loopback, CGNAT and other non-public ranges. Allowed only when allowPrivate=true (tests). */
 const privateRanges = new BlockList();
 privateRanges.addSubnet("0.0.0.0", 8, "ipv4"); // "this network"
@@ -88,6 +96,6 @@ async function resolveAll(host: string): Promise<string[]> {
     const records = await lookup(host, { all: true, verbatim: true });
     return records.map((r) => r.address);
   } catch {
-    throw new Error(`Could not resolve host "${host}" (DNS lookup failed)`);
+    throw new UnresolvableHostError(`Could not resolve host "${host}" (DNS lookup failed)`);
   }
 }

@@ -19,6 +19,10 @@ export interface Queue {
   sendBatch(jobs: Job[]): Promise<void>;
   receive(maxMessages?: number): Promise<QueueMessage[]>;
   delete(receiptHandle: string): Promise<void>;
+  /** Messages waiting or being worked on. SQS: ApproximateNumberOfMessages + ...NotVisible. */
+  depth(): Promise<number>;
+  /** Messages parked in the dead-letter queue. */
+  deadLetterCount(): Promise<number>;
 }
 
 interface StoredMessage {
@@ -84,13 +88,15 @@ export class InMemoryQueue implements Queue {
     this.messages = this.messages.filter((m) => m.receiptHandle !== receiptHandle);
   }
 
-  // ----- helpers for tests, the demo and (later) admin pages -----
-
-  /** Messages still in the queue (visible or in flight). */
-  size(): number {
+  async depth() {
     return this.messages.length;
   }
 
+  async deadLetterCount() {
+    return this.deadLetters.length;
+  }
+
+  /** In-memory only: the parked jobs themselves (in AWS you would look at the DLQ). */
   listDeadLetters(): Job[] {
     return structuredClone(this.deadLetters);
   }

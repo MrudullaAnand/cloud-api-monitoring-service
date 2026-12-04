@@ -41,7 +41,7 @@ test.describe("queue", () => {
     await queue.delete(message!.receiptHandle);
     now = 5000;
     expect(await queue.receive()).toHaveLength(0);
-    expect(queue.size()).toBe(0);
+    expect(await queue.depth()).toBe(0);
   });
 
   test("a message received more than 3 times goes to the dead-letter list", async () => {
@@ -54,6 +54,7 @@ test.describe("queue", () => {
     }
     expect(await queue.receive()).toHaveLength(0); // 4th time: moved instead of delivered
     expect(queue.listDeadLetters()).toEqual([makeJob(1)]);
-    expect(queue.size()).toBe(0);
+    expect(await queue.deadLetterCount()).toBe(1);
+    expect(await queue.depth()).toBe(0);
   });
 });

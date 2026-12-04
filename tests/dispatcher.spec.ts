@@ -43,7 +43,7 @@ test.describe("dispatcher: which checks are queued", () => {
 
     const summary = await dispatch(NOW, deps);
     expect(summary.queued.map((j) => j.checkId).sort()).toEqual(["due", "exactly-now"]);
-    expect(queue.size()).toBe(2);
+    expect(await queue.depth()).toBe(2);
   });
 
   test("skips paused checks", async () => {
@@ -112,7 +112,7 @@ test.describe("dispatcher: jobs and scheduling", () => {
 
     expect(second.queued).toHaveLength(0);
     expect(second.skipped[0]!.reason).toBe("already-queued-this-slot");
-    expect(queue.size()).toBe(1);
+    expect(await queue.depth()).toBe(1);
   });
 
   test("sends jobs in batches of at most 10", async () => {
@@ -122,6 +122,18 @@ test.describe("dispatcher: jobs and scheduling", () => {
     const summary = await dispatch(NOW, deps);
     expect(summary.queued).toHaveLength(25);
     expect(queue.batchSizes).toEqual([10, 10, 5]);
+  });
+
+  test("records a heartbeat so admins can see the last run", async () => {
+    const { store, deps } = await setup();
+    await store.putCheck(makeCheck());
+    await store.putCheck(makeCheck({ id: "p", paused: true }));
+    await dispatch(NOW, deps);
+    expect(await store.getHeartbeat("dispatcher")).toEqual({
+      name: "dispatcher",
+      at: NOW.toISOString(),
+      details: { slot: "2026-11-25T10:00:00.000Z", due: 2, queued: 1, skipped: 1 },
+    });
   });
 
   test("nothing due means nothing sent", async () => {

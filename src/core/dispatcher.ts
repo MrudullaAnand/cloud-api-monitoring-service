@@ -78,7 +78,10 @@ export async function dispatch(now: Date, deps: DispatcherDeps): Promise<Dispatc
     summary.queued.push(job);
   }
 
-  logger.info("dispatch finished", { slot, due: due.length, queued: summary.queued.length, skipped: summary.skipped.length });
+  const counts = { slot, due: due.length, queued: summary.queued.length, skipped: summary.skipped.length };
+  // Lets the admin health page show "last dispatcher run" (a silent timer is otherwise hard to notice).
+  await store.recordHeartbeat({ name: "dispatcher", at: now.toISOString(), details: counts });
+  logger.info("dispatch finished", counts);
   return summary;
 }
 

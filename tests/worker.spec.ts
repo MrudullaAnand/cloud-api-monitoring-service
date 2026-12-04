@@ -51,7 +51,7 @@ test.describe("worker: passing check", () => {
     expect(await store.getUsage("alice", "2026-11")).toMatchObject({ runs: 1, alerts: 0 });
     expect(notifier.sent).toHaveLength(0);
     advanceClock(5000);
-    expect(queue.size()).toBe(0);
+    expect(await queue.depth()).toBe(0);
   });
 });
 
@@ -69,7 +69,7 @@ test.describe("worker: failing check", () => {
     expect(alert.message).toContain("Correlation ID: corr-123");
     expect(alert.message).toContain("Expected status 200 but got 500");
     expect(await store.getUsage("alice", "2026-11")).toMatchObject({ runs: 1, alerts: 1 });
-    expect(queue.size()).toBe(0); // a failed CHECK is still a successful JOB
+    expect(await queue.depth()).toBe(0); // a failed CHECK is still a successful JOB
   });
 });
 
@@ -97,6 +97,27 @@ test.describe("worker: retries and dead-letter", () => {
   });
 });
 
+test.describe("worker: duplicate delivery of the same job", () => {
+  test("a retried job leaves exactly one result, one run and one alert", async () => {
+    const { store, queue, notifier, deps } = await setup("/error"); // failing check, so an alert is sent
+    await queue.sendBatch([JOB]); // SQS delivered the same job twice
+
+    const outcomes = await processAvailableJobs(deps);
+
+    expect(outcomes.map((o) => o.status)).toEqual(["failed", "skipped"]);
+    expect(await store.listResults("alice", "check-1", DAY.from, DAY.to)).toHaveLength(1);
+    expect(await store.getUsage("alice", "2026-11")).toMatchObject({ runs: 1, alerts: 1 });
+    expect(notifier.sent).toHaveLength(1);
+    expect(await queue.depth()).toBe(0);
+  });
+
+  test("the saved result carries the job's slot", async () => {
+    const { store, deps } = await setup("/ok");
+    await processAvailableJobs(deps);
+    expect((await store.getResult("alice", "check-1", JOB.slot))!.correlationId).toBe("corr-123");
+  });
+});
+
 test.describe("worker: jobs that no longer make sense", () => {
   test("a job for a deleted check is skipped and removed (not retried)", async () => {
     const { store, queue, deps, advanceClock } = await setup("/ok");
@@ -104,12 +125,12 @@ test.describe("worker: jobs that no longer make sense", () => {
     const outcome = await processJob((await queue.receive())[0]!, deps);
     expect(outcome).toEqual({ status: "skipped", reason: "check was deleted after it was queued" });
     advanceClock(5000);
-    expect(queue.size()).toBe(0);
+    expect(await queue.depth()).toBe(0);
   });
 
   test("processAvailableJobs drains the queue", async () => {
     const { queue, deps } = await setup("/ok");
-    await queue.sendBatch([{ ...JOB, correlationId: "corr-2" }]);
+    await queue.sendBatch([{ ...JOB, correlationId: "corr-2", slot: "2026-11-25T10:05:00.000Z" }]);
     const outcomes = await processAvailableJobs(deps);
     expect(outcomes.map((o) => o.status)).toEqual(["passed", "passed"]);
   });

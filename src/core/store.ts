@@ -1,11 +1,12 @@
 // Data storage. The interface is shaped like the future DynamoDB tables so the in-memory
 // version can be swapped for a DynamoDB version later without changing any callers.
 //
-//   checks   -> key: userId + checkId
-//   results  -> key: userId#checkId + timestamp, TTL on expiresAt (30 days)
-//   users    -> key: userId
-//   usage    -> key: userId + month ("2026-11")
-//   slots    -> key: checkId#slot (stops the same check being queued twice in one 5-minute slot)
+//   checks     -> key: userId + checkId
+//   results    -> key: userId#checkId + slot, TTL on expiresAt (30 days)
+//   users      -> key: userId
+//   usage      -> key: userId + month ("2026-11")
+//   slots      -> key: checkId#slot (stops the same check being queued twice in one 5-minute slot)
+//   heartbeats -> key: name (e.g. "dispatcher"), so the admin page can show "last run"
 //
 // Every check/result method takes userId, so one user can never read another user's data.
 import type { Check, Result } from "./types.js";
@@ -31,9 +32,16 @@ export type UsageField = "checks" | "runs" | "alerts";
 export interface Usage {
   userId: string;
   month: string; // "YYYY-MM" in UTC
-  checks: number; // checks created this month
+  checks: number; // checks created this month, minus checks deleted this month (never below 0)
   runs: number;
   alerts: number;
+}
+
+/** "The dispatcher ran at 10:05 and queued 6 jobs." Overwritten on every run. */
+export interface Heartbeat {
+  name: string;
+  at: string;
+  details: Record<string, string | number>;
 }
 
 export interface Store {
@@ -51,12 +59,21 @@ export interface Store {
   /** Returns true the first time a (check, slot) pair is claimed, false after that. */
   claimSlot(checkId: string, slot: string): Promise<boolean>;
 
+  /** Saves a result. A second result for the same check + slot REPLACES the first one. */
   putResult(result: Result): Promise<void>;
+  getResult(userId: string, checkId: string, slot: string): Promise<Result | undefined>;
   /** Results for one check between from and to (inclusive), oldest first. Expired results are hidden. */
   listResults(userId: string, checkId: string, from: Date, to: Date): Promise<Result[]>;
+  /** The newest `limit` results for one check, newest first. */
+  listRecentResults(userId: string, checkId: string, limit: number): Promise<Result[]>;
+  /** Totals across ALL users since `from`. Numbers only: used by the admin health page. */
+  countResultsSince(from: Date): Promise<{ total: number; failed: number }>;
 
   getUsage(userId: string, month: string): Promise<Usage>;
   incrementUsage(userId: string, month: string, field: UsageField, by?: number): Promise<Usage>;
+
+  recordHeartbeat(heartbeat: Heartbeat): Promise<void>;
+  getHeartbeat(name: string): Promise<Heartbeat | undefined>;
 }
 
 /** The user's limits with defaults filled in. */
@@ -72,9 +89,10 @@ export function monthKey(date: Date): string {
 export class InMemoryStore implements Store {
   private users = new Map<string, User>();
   private checks = new Map<string, Check>(); // key "userId#checkId"
-  private results: Result[] = [];
+  private results = new Map<string, Result>(); // key "userId#checkId#slot"
   private usage = new Map<string, Usage>(); // key "userId#month"
   private slots = new Set<string>(); // key "checkId#slot"
+  private heartbeats = new Map<string, Heartbeat>();
   private now: () => Date;
 
   /** `now` can be replaced in tests to control time (e.g. to test 30-day expiry). */
@@ -120,18 +138,39 @@ export class InMemoryStore implements Store {
 
   // ----- results -----
   async putResult(result: Result) {
-    this.results.push(copy(result));
+    this.results.set(`${result.userId}#${result.checkId}#${result.slot}`, copy(result));
+  }
+  async getResult(userId: string, checkId: string, slot: string) {
+    const result = this.results.get(`${userId}#${checkId}#${slot}`);
+    return result && !this.isExpired(result) ? copy(result) : undefined;
   }
   async listResults(userId: string, checkId: string, from: Date, to: Date) {
-    // DynamoDB TTL deletes expired items "eventually" (can take a while), so the real version
-    // must also filter them out on read. We do the same here.
-    const nowSeconds = Math.floor(this.now().getTime() / 1000);
-    return this.results
-      .filter((r) => r.userId === userId && r.checkId === checkId)
-      .filter((r) => r.expiresAt > nowSeconds)
+    return this.resultsOf(userId, checkId)
       .filter((r) => Date.parse(r.timestamp) >= from.getTime() && Date.parse(r.timestamp) <= to.getTime())
-      .sort((a, b) => a.timestamp.localeCompare(b.timestamp))
       .map(copy);
+  }
+  async listRecentResults(userId: string, checkId: string, limit: number) {
+    return this.resultsOf(userId, checkId).reverse().slice(0, limit).map(copy);
+  }
+  async countResultsSince(from: Date) {
+    const recent = this.liveResults().filter((r) => Date.parse(r.timestamp) >= from.getTime());
+    return { total: recent.length, failed: recent.filter((r) => !r.passed).length };
+  }
+
+  /** One check's results that have not expired, oldest first. */
+  private resultsOf(userId: string, checkId: string) {
+    return this.liveResults()
+      .filter((r) => r.userId === userId && r.checkId === checkId)
+      .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+  }
+
+  // DynamoDB TTL deletes expired items "eventually" (can take a while), so the real version
+  // must also filter them out on read. We do the same here.
+  private liveResults() {
+    return [...this.results.values()].filter((r) => !this.isExpired(r));
+  }
+  private isExpired(result: Result) {
+    return result.expiresAt <= Math.floor(this.now().getTime() / 1000);
   }
 
   // ----- usage counters -----
@@ -140,9 +179,17 @@ export class InMemoryStore implements Store {
   }
   async incrementUsage(userId: string, month: string, field: UsageField, by = 1) {
     const current = await this.getUsage(userId, month);
-    current[field] += by;
+    current[field] = Math.max(0, current[field] + by); // a negative "by" never goes below 0
     this.usage.set(`${userId}#${month}`, current);
     return copy(current);
+  }
+
+  // ----- heartbeats -----
+  async recordHeartbeat(heartbeat: Heartbeat) {
+    this.heartbeats.set(heartbeat.name, copy(heartbeat));
+  }
+  async getHeartbeat(name: string) {
+    return copyOrUndefined(this.heartbeats.get(name));
   }
 }
 

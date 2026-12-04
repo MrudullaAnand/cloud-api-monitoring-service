@@ -34,6 +34,7 @@ export function makeResult(overrides: Partial<Result> = {}): Result {
     checkId: "check-1",
     userId: "alice",
     timestamp,
+    slot: timestamp, // one result per slot; using the timestamp keeps test results distinct
     passed: true,
     statusCode: 200,
     responseMs: 100,

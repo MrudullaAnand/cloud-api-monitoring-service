@@ -74,6 +74,43 @@ test.describe("store: results", () => {
   });
 });
 
+test.describe("store: results are keyed by check + slot", () => {
+  test("a second result for the same slot replaces the first (no duplicates)", async () => {
+    const store = new InMemoryStore({ now: () => day });
+    const slot = "2026-11-25T10:00:00.000Z";
+    await store.putResult(makeResult({ slot, timestamp: "2026-11-25T10:01:00.000Z", passed: false }));
+    await store.putResult(makeResult({ slot, timestamp: "2026-11-25T10:02:00.000Z", passed: true }));
+    const all = await store.listResults("alice", "check-1", wholeMonth.from, wholeMonth.to);
+    expect(all).toHaveLength(1);
+    expect(all[0]!.passed).toBe(true);
+    expect((await store.getResult("alice", "check-1", slot))!.timestamp).toBe("2026-11-25T10:02:00.000Z");
+    expect(await store.getResult("bob", "check-1", slot)).toBeUndefined(); // tenant isolation
+  });
+
+  test("listRecentResults returns the newest first, up to the limit", async () => {
+    const store = new InMemoryStore({ now: () => day });
+    for (const t of ["10:00", "10:05", "10:10"]) await store.putResult(makeResult({ timestamp: `2026-11-25T${t}:00.000Z` }));
+    const recent = await store.listRecentResults("alice", "check-1", 2);
+    expect(recent.map((r) => r.timestamp.slice(11, 16))).toEqual(["10:10", "10:05"]);
+  });
+
+  test("countResultsSince counts all users' runs and failures (numbers only)", async () => {
+    const store = new InMemoryStore({ now: () => day });
+    await store.putResult(makeResult({ userId: "alice", timestamp: "2026-11-25T10:00:00.000Z" }));
+    await store.putResult(makeResult({ userId: "bob", timestamp: "2026-11-25T11:00:00.000Z", passed: false }));
+    await store.putResult(makeResult({ userId: "bob", timestamp: "2026-11-20T11:00:00.000Z", passed: false })); // too old
+    expect(await store.countResultsSince(new Date("2026-11-24T12:00:00.000Z"))).toEqual({ total: 2, failed: 1 });
+  });
+
+  test("heartbeats are stored and overwritten by name", async () => {
+    const store = new InMemoryStore();
+    expect(await store.getHeartbeat("dispatcher")).toBeUndefined();
+    await store.recordHeartbeat({ name: "dispatcher", at: "2026-11-25T10:00:00.000Z", details: { queued: 1 } });
+    await store.recordHeartbeat({ name: "dispatcher", at: "2026-11-25T10:05:00.000Z", details: { queued: 2 } });
+    expect((await store.getHeartbeat("dispatcher"))!.at).toBe("2026-11-25T10:05:00.000Z");
+  });
+});
+
 test.describe("store: usage and limits", () => {
   test("usage starts at zero and counts per user per month", async () => {
     const store = new InMemoryStore();
@@ -93,6 +130,12 @@ test.describe("store: usage and limits", () => {
     expect(DEFAULT_LIMITS).toEqual({ maxChecks: 10, maxRunsPerMonth: 20_000 });
     expect(effectiveLimits(makeUser())).toEqual(DEFAULT_LIMITS);
     expect(effectiveLimits(makeUser({ limits: { maxRunsPerMonth: 50 } }))).toEqual({ maxChecks: 10, maxRunsPerMonth: 50 });
+  });
+
+  test("usage counters never go below zero", async () => {
+    const store = new InMemoryStore();
+    await store.incrementUsage("alice", "2026-11", "checks", -1);
+    expect((await store.getUsage("alice", "2026-11")).checks).toBe(0);
   });
 
   test("monthKey uses UTC", () => {
