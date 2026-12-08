@@ -1,0 +1,4 @@
+# Send only the bundled runner to Docker (the build context), never source, tests,
+# node_modules, Terraform state or anything secret.
+*
+!dist/lambda-runner/
