@@ -36,6 +36,9 @@ resource "aws_lambda_event_source_mapping" "runner" {
   event_source_arn = aws_sqs_queue.jobs.arn
   function_name    = aws_lambda_function.runner[0].arn
   batch_size       = 1
+  # The mapping long-polls SQS all the time, even with an empty queue, and every poll is an SQS
+  # request. Switching the schedule off pauses the polling too.
+  enabled = var.schedule_enabled
   # The runner returns { batchItemFailures }: only those messages are retried.
   function_response_types = ["ReportBatchItemFailures"]
 
