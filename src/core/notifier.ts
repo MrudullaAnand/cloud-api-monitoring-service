@@ -1,4 +1,4 @@
-// Sends alerts. Later: Amazon SNS email. For now: an in-memory list we can inspect.
+// Sends alerts. In AWS: SnsNotifier (src/aws/sns-notifier.ts, email). Here: an in-memory list.
 
 export interface Alert {
   to: string; // owner's email address
@@ -6,6 +6,8 @@ export interface Alert {
   checkId: string;
   checkName: string;
   correlationId: string;
+  /** "userId#checkId#slot": the same failed run always gets the same key, so it is alerted at most once. */
+  dedupeKey?: string;
   subject: string;
   message: string;
 }

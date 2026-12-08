@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { dispatch, nextRunAfter, slotFor } from "../src/core/dispatcher.js";
+import { createLogger } from "../src/core/logger.js";
 import { InMemoryQueue } from "../src/core/queue.js";
 import { InMemoryStore } from "../src/core/store.js";
 import type { Job } from "../src/core/types.js";
@@ -141,5 +142,43 @@ test.describe("dispatcher: jobs and scheduling", () => {
     const summary = await dispatch(NOW, deps);
     expect(summary.queued).toEqual([]);
     expect(queue.batchSizes).toEqual([]);
+  });
+});
+
+test.describe("dispatcher: Phase 4 additions", () => {
+  test("one dispatchId per run, on every job, next to each job's own correlation ID", async () => {
+    const { store, deps } = await setup();
+    for (const id of ["a", "b", "c"]) await store.putCheck(makeCheck({ id }));
+    const summary = await dispatch(NOW, deps);
+    expect(new Set(summary.queued.map((j) => j.dispatchId))).toEqual(new Set([summary.dispatchId]));
+    expect(new Set(summary.queued.map((j) => j.correlationId)).size).toBe(3);
+    expect(summary.queued.map((j) => j.correlationId)).not.toContain(summary.dispatchId);
+  });
+
+  test("a check deleted during the run is not re-created when nextRunAt moves", async () => {
+    const { store, queue } = await setup();
+    await store.putCheck(makeCheck({ id: "gone" }));
+    // The user deletes the check right after the dispatcher read the due list.
+    const racing = Object.assign(Object.create(store), {
+      listDueChecks: async (now: Date) => {
+        const due = await store.listDueChecks(now);
+        await store.deleteCheck("alice", "gone");
+        return due;
+      },
+    });
+    const summary = await dispatch(NOW, { store: racing, queue });
+    expect(summary.queued).toHaveLength(1); // already on its way; the worker will skip it
+    expect(await store.getCheck("alice", "gone")).toBeUndefined();
+  });
+
+  test("every log line of a run carries the dispatchId; job lines also the correlation ID", async () => {
+    const { store, queue } = await setup();
+    await store.putCheck(makeCheck());
+    const lines: Record<string, unknown>[] = [];
+    const logger = createLogger({}, (line) => lines.push(JSON.parse(line)));
+    const summary = await dispatch(NOW, { store, queue, logger });
+    expect(lines.length).toBeGreaterThan(1);
+    expect(lines.every((l) => l["dispatchId"] === summary.dispatchId)).toBe(true);
+    expect(lines.find((l) => l["msg"] === "job queued")!["correlationId"]).toBe(summary.queued[0]!.correlationId);
   });
 });

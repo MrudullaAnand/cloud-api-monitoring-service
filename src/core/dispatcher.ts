@@ -19,6 +19,8 @@ export interface DispatcherDeps {
 export type SkipReason = "paused" | "owner-missing" | "owner-disabled" | "over-run-limit" | "already-queued-this-slot";
 
 export interface DispatchSummary {
+  /** One id for this whole run; every job carries it next to its own correlationId. */
+  dispatchId: string;
   slot: string;
   queued: Job[];
   skipped: { checkId: string; userId: string; reason: SkipReason }[];
@@ -45,8 +47,10 @@ export async function dispatch(now: Date, deps: DispatcherDeps): Promise<Dispatc
   const newId = deps.newId ?? randomUUID;
   const slot = slotFor(now);
   const month = monthKey(now);
+  const dispatchId = newId();
+  const log = logger.child({ dispatchId }); // every line of this run can be found by dispatchId
 
-  const summary: DispatchSummary = { slot, queued: [], skipped: [] };
+  const summary: DispatchSummary = { dispatchId, slot, queued: [], skipped: [] };
   const toQueue: { check: Check; job: Job }[] = [];
   const owners = new Map<string, { user: User | undefined; runsUsed: number }>();
 
@@ -64,7 +68,7 @@ export async function dispatch(now: Date, deps: DispatcherDeps): Promise<Dispatc
       continue;
     }
     owner.runsUsed += 1; // count planned runs now, so 30 due checks cannot all slip under the limit
-    toQueue.push({ check, job: { checkId: check.id, userId: check.userId, correlationId: newId(), slot } });
+    toQueue.push({ check, job: { checkId: check.id, userId: check.userId, correlationId: newId(), dispatchId, slot } });
   }
 
   for (const batch of chunk(toQueue.map((q) => q.job), MAX_BATCH_SIZE)) {
@@ -72,16 +76,19 @@ export async function dispatch(now: Date, deps: DispatcherDeps): Promise<Dispatc
   }
 
   // Only after the jobs are safely on the queue do we move each check to its next run time.
+  // Conditional update: if the user deleted the check meanwhile, it stays deleted.
   for (const { check, job } of toQueue) {
-    await store.putCheck({ ...check, nextRunAt: nextRunAfter(slot, check.intervalMinutes) });
-    logger.info("job queued", { correlationId: job.correlationId, checkId: check.id, userId: check.userId, slot });
+    const moved = await store.updateNextRunAt(check.userId, check.id, nextRunAfter(slot, check.intervalMinutes));
+    const fields = { correlationId: job.correlationId, checkId: check.id, userId: check.userId, slot };
+    if (moved) log.info("job queued", fields);
+    else log.warn("job queued, but the check was deleted meanwhile; the runner will skip it", fields);
     summary.queued.push(job);
   }
 
   const counts = { slot, due: due.length, queued: summary.queued.length, skipped: summary.skipped.length };
   // Lets the admin health page show "last dispatcher run" (a silent timer is otherwise hard to notice).
   await store.recordHeartbeat({ name: "dispatcher", at: now.toISOString(), details: counts });
-  logger.info("dispatch finished", counts);
+  log.info("dispatch finished", counts);
   return summary;
 }
 

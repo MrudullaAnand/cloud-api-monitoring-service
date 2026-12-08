@@ -1,11 +1,11 @@
 // The worker takes ONE job from the queue, runs the check, saves the result, counts usage
-// and sends an alert if the check failed. Later this is the runner Lambda fed by SQS.
+// and sends an alert if the check failed. In AWS it runs inside the runner Lambda (src/lambda/runner.ts).
 import { silentLogger, type Logger } from "./logger.js";
 import type { Alert, Notifier } from "./notifier.js";
 import type { Queue, QueueMessage } from "./queue.js";
 import { runCheck, type RunOptions } from "./runner.js";
 import { monthKey, type Store, type User } from "./store.js";
-import { resultExpiry, type Check, type Result } from "./types.js";
+import { resultExpiry, type Check, type Job, type Result } from "./types.js";
 
 export interface WorkerDeps {
   store: Store;
@@ -14,6 +14,8 @@ export interface WorkerDeps {
   logger?: Logger;
   runOptions?: RunOptions;
   now?: () => Date;
+  /** The runner Lambda's request id, shown in the alert email so support can find the logs. */
+  requestId?: string;
 }
 
 export type WorkerOutcome =
@@ -23,65 +25,102 @@ export type WorkerOutcome =
 
 export async function processJob(message: QueueMessage, deps: WorkerDeps): Promise<WorkerOutcome> {
   const { job } = message;
-  const { store, queue, notifier } = deps;
+  const { store, queue } = deps;
   const now = deps.now ?? (() => new Date());
-  const log = (deps.logger ?? silentLogger).child({ correlationId: job.correlationId, checkId: job.checkId, userId: job.userId });
+  const log = (deps.logger ?? silentLogger).child({
+    correlationId: job.correlationId,
+    dispatchId: job.dispatchId,
+    checkId: job.checkId,
+    userId: job.userId,
+  });
 
+  // Order (see docs/phase-4-code-guide.md, section 4):
+  //   run -> save result IF ABSENT -> count run (only if WE saved it) -> claim alert -> send -> count alert -> delete job
+  // A second delivery of the same job finds the saved result and does not run or count again,
+  // but it still sends the alert if the first delivery crashed before sending it.
   try {
     log.info("job received", { receiveCount: message.receiveCount, slot: job.slot });
-
-    // A result for this check + slot means an earlier delivery of this same job already finished
-    // (SQS can deliver a message twice, or we crashed just before delete). Do not run, count or alert again.
-    if (await store.getResult(job.userId, job.checkId, job.slot)) {
-      await queue.delete(message.receiptHandle);
-      log.info("duplicate job skipped, result already saved for this slot");
-      return { status: "skipped", reason: "already processed for this slot" };
-    }
-
     const check = await store.getCheck(job.userId, job.checkId);
     const owner = await store.getUser(job.userId);
-    const skip = skipReason(check, owner);
-    if (skip || !check || !owner) {
-      // Nothing useful to retry, so remove the job instead of letting it reach the dead-letter queue.
-      await queue.delete(message.receiptHandle);
-      log.warn("job skipped", { reason: skip });
-      return { status: "skipped", reason: skip ?? "unknown" };
+    let result = await store.getResult(job.userId, job.checkId, job.slot);
+    let status: WorkerOutcome["status"];
+
+    if (result) {
+      log.info("duplicate job: result already saved for this slot, not running again");
+      status = "skipped";
+    } else {
+      const skip = skipReason(check, owner);
+      if (skip || !check || !owner) {
+        // Nothing useful to retry, so remove the job instead of letting it reach the dead-letter queue.
+        await queue.delete(message.receiptHandle);
+        log.warn("job skipped", { reason: skip });
+        return { status: "skipped", reason: skip ?? "unknown" };
+      }
+      const saved = await runAndSave(check, job, deps, now, log);
+      result = saved.result;
+      status = saved.status;
     }
 
-    const startedAt = now();
-    const outcome = await runCheck(check, deps.runOptions);
-    const result: Result = {
-      checkId: check.id,
-      userId: check.userId,
-      timestamp: startedAt.toISOString(),
-      slot: job.slot,
-      ...outcome,
-      correlationId: job.correlationId,
-      expiresAt: resultExpiry(startedAt),
-    };
-
-    await store.incrementUsage(check.userId, monthKey(startedAt), "runs");
-    if (!result.passed) {
-      await notifier.publish(buildAlert(owner, check, result));
-      await store.incrementUsage(check.userId, monthKey(startedAt), "alerts");
-      log.warn("check failed, alert sent", { reason: result.reason, statusCode: result.statusCode });
-    }
-
-    // The saved result is the "done" marker that the duplicate check above looks for, so it is
-    // written after the alert: a crash in between means a retry may alert twice, never zero times.
-    // "If absent": when two deliveries of the same job ran at the same time, the first saved result wins.
-    if (!(await store.putResultIfAbsent(result))) {
-      log.warn("a parallel delivery already saved a result for this slot; keeping the first one");
+    if (!result.passed && check && owner && !owner.disabled) {
+      await alertOnce(owner, check, result, deps, log);
     }
 
     // Delete LAST: if anything above throws, the job becomes visible again and is retried.
     await queue.delete(message.receiptHandle);
+    if (status === "skipped") return { status, reason: "already processed for this slot" };
     log.info("job done", { passed: result.passed, statusCode: result.statusCode, responseMs: result.responseMs });
-    return { status: result.passed ? "passed" : "failed", result };
+    return { status, result };
   } catch (error) {
     log.error("job failed, leaving it on the queue for a retry", { error, receiveCount: message.receiveCount });
     return { status: "error", error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/** Runs the check and saves the result. Only the delivery that saves the result counts the run. */
+async function runAndSave(check: Check, job: Job, deps: WorkerDeps, now: () => Date, log: Logger) {
+  const startedAt = now();
+  const outcome = await runCheck(check, deps.runOptions);
+  const result: Result = {
+    checkId: check.id,
+    userId: check.userId,
+    timestamp: startedAt.toISOString(),
+    slot: job.slot,
+    ...outcome,
+    correlationId: job.correlationId,
+    expiresAt: resultExpiry(startedAt),
+  };
+
+  if (await deps.store.putResultIfAbsent(result)) {
+    await deps.store.incrementUsage(check.userId, monthKey(startedAt), "runs");
+    return { result, status: result.passed ? ("passed" as const) : ("failed" as const) };
+  }
+  // Two deliveries of the same job ran at the same time and the other one saved first:
+  // its result is the official one, and it already counted the run.
+  log.warn("a parallel delivery already saved a result for this slot; keeping the first one");
+  const first = await deps.store.getResult(job.userId, job.checkId, job.slot);
+  return { result: first ?? result, status: "skipped" as const };
+}
+
+/**
+ * At most one alert per failed run: the claim (a conditional write keyed by userId#checkId#slot)
+ * succeeds only once. If sending fails, the claim is released and the error makes the job retry,
+ * so the alert is not lost. If the Lambda dies AFTER claiming but BEFORE sending, it is lost:
+ * that is the price of "never twice" (see the guide).
+ */
+async function alertOnce(owner: User, check: Check, result: Result, deps: WorkerDeps, log: Logger) {
+  const { store } = deps;
+  if (!(await store.claimAlert(result.userId, result.checkId, result.slot))) {
+    log.info("alert already sent for this run, not sending again");
+    return;
+  }
+  try {
+    await deps.notifier.publish(buildAlert(owner, check, result, deps.requestId));
+  } catch (error) {
+    await store.releaseAlert(result.userId, result.checkId, result.slot);
+    throw error;
+  }
+  await store.incrementUsage(result.userId, monthKey(new Date(result.timestamp)), "alerts");
+  log.warn("check failed, alert sent", { reason: result.reason, statusCode: result.statusCode, dedupeKey: alertDedupeKey(result) });
 }
 
 /** Keeps receiving and processing until the queue has nothing visible. Used by the demo. */
@@ -103,7 +142,7 @@ function skipReason(check: Check | undefined, owner: User | undefined): string |
 }
 
 /** The alert names the owner, the check and the correlation ID (for support and log searches). */
-export function buildAlert(owner: User, check: Check, result: Result): Alert {
+export function buildAlert(owner: User, check: Check, result: Result, requestId?: string): Alert {
   const lines = [
     `Hello ${owner.email} (user ${owner.userId}),`,
     ``,
@@ -115,13 +154,20 @@ export function buildAlert(owner: User, check: Check, result: Result): Alert {
     `Time: ${result.timestamp}`,
     `Correlation ID: ${result.correlationId}`,
   ];
+  if (requestId) lines.push(`Request ID: ${requestId}`);
   return {
     to: owner.email,
     userId: owner.userId,
     checkId: check.id,
     checkName: check.name,
     correlationId: result.correlationId,
+    dedupeKey: alertDedupeKey(result),
     subject: `[api-monitor] Check failed: ${check.name}`,
     message: lines.join("\n"),
   };
+}
+
+/** The same failed run (user + check + slot) always gives the same key. */
+export function alertDedupeKey(result: Pick<Result, "userId" | "checkId" | "slot">): string {
+  return `${result.userId}#${result.checkId}#${result.slot}`;
 }

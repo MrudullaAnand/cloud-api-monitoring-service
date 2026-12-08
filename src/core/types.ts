@@ -92,6 +92,8 @@ export const JobSchema = z.object({
   checkId: z.string().min(1),
   userId: z.string().min(1),
   correlationId: z.string().min(1),
+  /** One id per dispatcher run, shared by every job that run queued. Optional: older messages lack it. */
+  dispatchId: z.string().min(1).optional(),
   /** Start of the 5-minute time slot this job belongs to, e.g. "2026-11-25T10:05:00.000Z". */
   slot: z.iso.datetime(),
 });
