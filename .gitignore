@@ -12,9 +12,14 @@ blob-report/
 *.pem
 *.key
 .claude/settings.local.json
+.aws/
 
-# Terraform (later phases)
+# Terraform: state and plans can contain secrets; the zip is rebuilt from dist/ on every plan
 .terraform/
 *.tfstate
 *.tfstate.*
 *.tfvars
+*.tfplan
+tfplan
+crash.log
+infra/build/
