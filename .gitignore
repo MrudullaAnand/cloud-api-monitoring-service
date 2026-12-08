@@ -23,3 +23,7 @@ blob-report/
 tfplan
 crash.log
 infra/build/
+
+# Web: the local config is a copy of terraform outputs (public values, but per environment)
+web/dist/
+web/public/config.json

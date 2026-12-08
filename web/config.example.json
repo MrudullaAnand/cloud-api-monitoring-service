@@ -1,0 +1,6 @@
+{
+  "api_url": "https://abc123.execute-api.eu-north-1.amazonaws.com",
+  "user_pool_id": "eu-north-1_AbCdEf123",
+  "app_client_id": "1example23456789abcdefghij",
+  "aws_region": "eu-north-1"
+}
