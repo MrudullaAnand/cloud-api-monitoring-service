@@ -1,6 +1,12 @@
 // Runs ONE check: calls the URL safely, then evaluates the rules.
-// Later this becomes the code inside the runner Lambda.
-import { assertSafeTarget, UnsafeTargetError } from "./ssrf.js";
+// This is the code inside the runner Lambda.
+//
+// DNS pinning: for every hop we look the host name up ONCE, check that address (SSRF guard), and
+// then connect to exactly that address. The URL, the Host header and the TLS server name (SNI) stay
+// the host name, so HTTPS certificates are still checked against the real name.
+import type { LookupAddress } from "node:dns";
+import { Agent, fetch, type Response } from "undici";
+import { resolveSafeTarget, UnsafeTargetError, type Resolver, type SafeTarget } from "./ssrf.js";
 import type { Check, Rule } from "./types.js";
 
 export interface RunOptions {
@@ -8,6 +14,7 @@ export interface RunOptions {
   maxBytes?: number;
   maxRedirects?: number;
   allowPrivate?: boolean; // tests only
+  resolve?: Resolver; // tests only: replaces the DNS lookup
 }
 
 export interface RunOutcome {
@@ -35,9 +42,13 @@ export async function runCheck(
   const signal = AbortSignal.timeout(timeoutMs);
   const started = performance.now();
   let statusCode: number | null = null;
+  // host name -> the address we checked. The agent's lookup answers ONLY from this map.
+  const pins = new Map<string, SafeTarget>();
+  const agent = new Agent({ connect: { lookup: pinnedLookup(pins) } });
+  const hop: Hop = { pins, agent, resolve: options.resolve, allowPrivate: options.allowPrivate ?? false };
 
   try {
-    const response = await fetchFollowingRedirects(check, signal, maxRedirects, options.allowPrivate ?? false);
+    const response = await fetchFollowingRedirects(check, signal, maxRedirects, hop);
     statusCode = response.status;
     const body = await readBodyLimited(response, maxBytes);
     const responseMs = Math.round(performance.now() - started);
@@ -51,7 +62,35 @@ export async function runCheck(
   } catch (err) {
     const reason = describeError(err, signal.aborted, timeoutMs, maxBytes);
     return { passed: false, statusCode, responseMs: null, reason };
+  } finally {
+    await agent.destroy(); // close the pinned connections; nothing is reused between checks
   }
+}
+
+interface Hop {
+  pins: Map<string, SafeTarget>;
+  agent: Agent;
+  resolve: Resolver | undefined;
+  allowPrivate: boolean;
+}
+
+type LookupCallback = (error: Error | null, address: string | LookupAddress[], family?: number) => void;
+
+/**
+ * A replacement for DNS used by our HTTP connections: it returns the address we already checked,
+ * and fails for any host we did not check (fail closed). Node asks for either one address or,
+ * with options.all, a list; we answer both forms.
+ */
+export function pinnedLookup(pins: Map<string, SafeTarget>) {
+  return (hostname: string, options: { all?: boolean }, callback: LookupCallback) => {
+    const pin = pins.get(hostname);
+    if (!pin) {
+      callback(new Error(`No checked address for host "${hostname}"`), "", 4);
+      return;
+    }
+    if (options.all) callback(null, [{ address: pin.address, family: pin.family }]);
+    else callback(null, pin.address, pin.family);
+  };
 }
 
 /**
@@ -62,12 +101,14 @@ async function fetchFollowingRedirects(
   check: Pick<Check, "url" | "method">,
   signal: AbortSignal,
   maxRedirects: number,
-  allowPrivate: boolean,
+  options: Hop,
 ): Promise<Response> {
   let currentUrl = check.url;
   for (let hop = 0; ; hop++) {
-    await assertSafeTarget(currentUrl, allowPrivate);
-    const response = await fetch(currentUrl, { method: check.method, redirect: "manual", signal });
+    // Look up + check ONCE per hop, then pin: the connection below can only go to this address.
+    const target = await resolveSafeTarget(currentUrl, options.allowPrivate, options.resolve);
+    options.pins.set(target.url.hostname, target);
+    const response = await fetch(currentUrl, { method: check.method, redirect: "manual", signal, dispatcher: options.agent });
     const location = response.headers.get("location");
     if (!REDIRECT_STATUSES.has(response.status) || !location) return response;
 

@@ -30,6 +30,9 @@ function handle(req: IncomingMessage, res: ServerResponse) {
     }
     case "/json":
       return send(res, 200, JSON.stringify({ status: "up", version: "1.2.3", data: { count: 3, items: [{ id: "a1" }] } }), "application/json");
+    case "/echo-host":
+      // Shows which Host header arrived (DNS pinning must keep the original host name).
+      return send(res, 200, JSON.stringify({ host: req.headers.host ?? null }), "application/json");
     case "/error":
       return send(res, 500, "internal server error");
     case "/auth":

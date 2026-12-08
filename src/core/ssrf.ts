@@ -60,11 +60,30 @@ export function blockedReason(address: string, allowPrivate: boolean): string | 
   return null;
 }
 
+/** Looks up every IP address of a host name. Replaceable in tests (see RunOptions.resolve). */
+export type Resolver = (host: string) => Promise<string[]>;
+
+/** A URL that passed the SSRF check, plus the ONE address we checked and must connect to. */
+export interface SafeTarget {
+  url: URL;
+  address: string;
+  family: 4 | 6;
+}
+
 /**
  * Throws UnsafeTargetError unless the URL is http/https and every IP its host resolves to is public.
  * Returns the parsed URL. allowPrivate=true is for tests that call a local server only.
  */
 export async function assertSafeTarget(rawUrl: string, allowPrivate = false): Promise<URL> {
+  return (await resolveSafeTarget(rawUrl, allowPrivate)).url;
+}
+
+/**
+ * Like assertSafeTarget, but also returns the checked IP address. The runner connects to exactly
+ * this address ("pinning"), so DNS cannot give a different, private answer between the check and
+ * the connection (that trick is called DNS rebinding).
+ */
+export async function resolveSafeTarget(rawUrl: string, allowPrivate = false, resolve: Resolver = resolveAll): Promise<SafeTarget> {
   let url: URL;
   try {
     url = new URL(rawUrl);
@@ -81,14 +100,16 @@ export async function assertSafeTarget(rawUrl: string, allowPrivate = false): Pr
   // The URL parser already turns tricks like "http://2130706433/" into "127.0.0.1".
   // IPv6 hosts come wrapped in [brackets], which we strip.
   const host = url.hostname.replace(/^\[(.*)\]$/, "$1");
-  const addresses = isIP(host) ? [host] : await resolveAll(host);
+  const addresses = isIP(host) ? [host] : await resolve(host);
+  if (addresses.length === 0) throw new UnresolvableHostError(`Could not resolve host "${host}" (no addresses)`);
 
   // A hostname can resolve to several IPs; every one of them must be allowed.
   for (const address of addresses) {
     const reason = blockedReason(address, allowPrivate);
     if (reason) throw new UnsafeTargetError(`Blocked target "${url.hostname}": ${reason}`);
   }
-  return url;
+  const address = addresses[0]!;
+  return { url, address, family: isIP(address) === 6 ? 6 : 4 };
 }
 
 async function resolveAll(host: string): Promise<string[]> {
