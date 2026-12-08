@@ -37,7 +37,11 @@ $image = "${repoUrl}:$tag"
 $platform = if ($Architecture -eq "arm64") { "linux/arm64" } else { "linux/amd64" }
 
 # 4. Log Docker in to ECR (a 12-hour password from the AWS CLI; nothing is stored in the repo)
-aws ecr get-login-password --region $Region | docker login --username AWS --password-stdin $registry
+#    The pipe runs inside cmd.exe on purpose: Windows PowerShell 5.1 re-encodes text piped between
+#    two programs, which corrupts the password (docker login then fails with "400 Bad Request").
+#    cmd passes the bytes through unchanged, in PowerShell 5.1 and 7 alike. $LASTEXITCODE is the
+#    exit code of the last command in the pipe, docker login.
+cmd /c "aws ecr get-login-password --region $Region | docker login --username AWS --password-stdin $registry"
 Assert-LastCommand "docker login"
 
 # 5. Build for the Lambda's architecture, then push.
