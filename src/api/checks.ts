@@ -47,13 +47,9 @@ export async function createCheck(req: ApiRequest, ctx: Context): Promise<ApiRes
   const user = await requireActiveUser(req.event, ctx.store, now);
   const input = readCreateBody(req);
 
-  const limit = effectiveLimits(user).maxChecks;
-  const existing = await ctx.store.listChecks(user.userId);
-  if (existing.length >= limit) {
-    throw new ApiError(409, "check_limit_reached", `Check limit reached (${limit}). Ask an admin to raise it.`);
-  }
   await assertUrlAllowed(input.url, ctx);
 
+  const limit = effectiveLimits(user).maxChecks;
   const check: Check = {
     ...input,
     id: ctx.newId(),
@@ -62,7 +58,11 @@ export async function createCheck(req: ApiRequest, ctx: Context): Promise<ApiRes
     paused: false,
     createdAt: now.toISOString(),
   };
-  await ctx.store.putCheck(check);
+  // The store checks the limit and saves in ONE atomic step (a DynamoDB conditional write), so two
+  // POSTs at the same moment cannot both become check number 10.
+  if (!(await ctx.store.createCheck(check, limit))) {
+    throw new ApiError(409, "check_limit_reached", `Check limit reached (${limit}). Ask an admin to raise it.`);
+  }
   await ctx.store.incrementUsage(user.userId, monthKey(now), "checks");
   req.log.info("check created", { userId: user.userId, checkId: check.id });
   return json(201, { check });

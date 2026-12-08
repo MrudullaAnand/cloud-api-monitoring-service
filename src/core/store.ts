@@ -1,5 +1,5 @@
-// Data storage. The interface is shaped like the future DynamoDB tables so the in-memory
-// version can be swapped for a DynamoDB version later without changing any callers.
+// Data storage. The interface is shaped like the DynamoDB tables, so the in-memory version
+// (tests, demo, dev server) and DynamoStore (src/aws/dynamo-store.ts, in AWS) are interchangeable.
 //
 //   checks     -> key: userId + checkId
 //   results    -> key: userId#checkId + slot, TTL on expiresAt (30 days)
@@ -49,6 +49,13 @@ export interface Store {
   getUser(userId: string): Promise<User | undefined>;
   listUsers(): Promise<User[]>;
 
+  /**
+   * Saves a NEW check, but only while the user has fewer than `maxChecks` checks.
+   * Returns false (and saves nothing) at the limit. Two requests at the same moment cannot both
+   * slip under the limit. The user record must already exist.
+   */
+  createCheck(check: Check, maxChecks: number): Promise<boolean>;
+  /** Saves (replaces) a check. Used for updates; new checks from the API go through createCheck. */
   putCheck(check: Check): Promise<void>;
   getCheck(userId: string, checkId: string): Promise<Check | undefined>;
   listChecks(userId: string): Promise<Check[]>;
@@ -61,6 +68,8 @@ export interface Store {
 
   /** Saves a result. A second result for the same check + slot REPLACES the first one. */
   putResult(result: Result): Promise<void>;
+  /** Saves a result only if this check + slot has none yet. Returns false if one was already there. */
+  putResultIfAbsent(result: Result): Promise<boolean>;
   getResult(userId: string, checkId: string, slot: string): Promise<Result | undefined>;
   /** Results for one check between from and to (inclusive), oldest first. Expired results are hidden. */
   listResults(userId: string, checkId: string, from: Date, to: Date): Promise<Result[]>;
@@ -112,6 +121,16 @@ export class InMemoryStore implements Store {
   }
 
   // ----- checks -----
+  async createCheck(check: Check, maxChecks: number) {
+    // No "await" before the write, so nothing can run in between: the count and the save are one step.
+    if (!this.users.has(check.userId)) throw new Error(`User ${check.userId} does not exist`);
+    const key = `${check.userId}#${check.id}`;
+    if (this.checks.has(key)) throw new Error(`Check ${check.id} already exists`);
+    const count = [...this.checks.values()].filter((c) => c.userId === check.userId).length;
+    if (count >= maxChecks) return false;
+    this.checks.set(key, copy(check));
+    return true;
+  }
   async putCheck(check: Check) {
     this.checks.set(`${check.userId}#${check.id}`, copy(check));
   }
@@ -139,6 +158,12 @@ export class InMemoryStore implements Store {
   // ----- results -----
   async putResult(result: Result) {
     this.results.set(`${result.userId}#${result.checkId}#${result.slot}`, copy(result));
+  }
+  async putResultIfAbsent(result: Result) {
+    const existing = this.results.get(`${result.userId}#${result.checkId}#${result.slot}`);
+    if (existing && !this.isExpired(existing)) return false;
+    await this.putResult(result);
+    return true;
   }
   async getResult(userId: string, checkId: string, slot: string) {
     const result = this.results.get(`${userId}#${checkId}#${slot}`);

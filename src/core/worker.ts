@@ -69,7 +69,10 @@ export async function processJob(message: QueueMessage, deps: WorkerDeps): Promi
 
     // The saved result is the "done" marker that the duplicate check above looks for, so it is
     // written after the alert: a crash in between means a retry may alert twice, never zero times.
-    await store.putResult(result);
+    // "If absent": when two deliveries of the same job ran at the same time, the first saved result wins.
+    if (!(await store.putResultIfAbsent(result))) {
+      log.warn("a parallel delivery already saved a result for this slot; keeping the first one");
+    }
 
     // Delete LAST: if anything above throws, the job becomes visible again and is retried.
     await queue.delete(message.receiptHandle);
