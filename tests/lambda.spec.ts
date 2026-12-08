@@ -184,6 +184,8 @@ test.describe("Lambda handler with DynamoStore (local dynalite)", () => {
       USAGE_TABLE: tables.usage,
       SLOTS_TABLE: tables.slots,
       HEARTBEATS_TABLE: tables.heartbeats,
+      QUEUE_URL: "https://sqs.eu-north-1.amazonaws.com/123456789012/jobs", // not called by these routes
+      DEAD_LETTER_QUEUE_URL: "https://sqs.eu-north-1.amazonaws.com/123456789012/jobs-dlq",
       DEV_AUTH: "true",
     });
     try {

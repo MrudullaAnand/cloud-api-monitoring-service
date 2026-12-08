@@ -1,6 +1,6 @@
-// Phase 3 has no SQS queue yet (that is Phase 4), but the API needs a Queue for one thing:
-// the admin health page shows queue depth. Until the queue exists, both numbers are 0.
-// Sending or receiving is a bug in Phase 3, so it fails loudly.
+// A Queue that does nothing useful: depth 0, sending fails loudly. The API Lambda used it in
+// Phase 3, before SQS existed; since Phase 4 it uses SqsQueue. Kept for tests that need an API
+// without any queue.
 import type { Queue } from "../core/queue.js";
 
 export class NotDeployedQueue implements Queue {
