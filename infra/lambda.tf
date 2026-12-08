@@ -36,7 +36,10 @@ resource "aws_lambda_function" "api" {
       USAGE_TABLE      = aws_dynamodb_table.usage.name
       SLOTS_TABLE      = aws_dynamodb_table.slots.name
       HEARTBEATS_TABLE = aws_dynamodb_table.heartbeats.name
-      NODE_OPTIONS     = "--enable-source-maps" # error stacks show src/... file names
+      # Phase 4: /admin/health reads the queue numbers (never sends or receives jobs)
+      QUEUE_URL             = aws_sqs_queue.jobs.url
+      DEAD_LETTER_QUEUE_URL = aws_sqs_queue.jobs_dlq.url
+      NODE_OPTIONS          = "--enable-source-maps" # error stacks show src/... file names
     }
   }
 
@@ -95,6 +98,13 @@ resource "aws_iam_role_policy" "api" {
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem"]
         Resource = [aws_dynamodb_table.heartbeats.arn]
+      },
+      {
+        # /admin/health: queue depth and dead-letter count. Read-only.
+        Sid      = "QueueNumbers"
+        Effect   = "Allow"
+        Action   = ["sqs:GetQueueAttributes"]
+        Resource = [aws_sqs_queue.jobs.arn, aws_sqs_queue.jobs_dlq.arn]
       },
       {
         # Log stream names are made up by Lambda at run time, so the streams inside our ONE log

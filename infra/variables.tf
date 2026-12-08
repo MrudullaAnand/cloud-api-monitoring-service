@@ -87,3 +87,62 @@ variable "allow_self_signup" {
   type        = bool
   default     = false
 }
+
+# ---------- Phase 4: timer, queue, runner, alerts, demo target ----------
+
+variable "schedule_enabled" {
+  description = "Run the dispatcher every 5 minutes. false = checks stop running (saves credits); nothing is deleted."
+  type        = bool
+  default     = true
+}
+
+variable "alert_email" {
+  description = "Email address that receives alert emails. AWS sends a confirmation email first: click its link."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[^@ ]+@[^@ ]+[.][^@ ]+$", var.alert_email))
+    error_message = "alert_email must be an email address."
+  }
+}
+
+variable "runner_image_uri" {
+  description = "Runner container image in ECR (printed by scripts/build-and-push-runner.ps1). Empty = runner not deployed yet."
+  type        = string
+  default     = ""
+}
+
+variable "runner_architecture" {
+  description = "CPU type of the runner Lambda. MUST match the image (the push script builds x86_64 unless told otherwise)."
+  type        = string
+  default     = "x86_64"
+
+  validation {
+    condition     = contains(["x86_64", "arm64"], var.runner_architecture)
+    error_message = "runner_architecture must be x86_64 or arm64."
+  }
+}
+
+variable "runner_max_concurrency" {
+  description = "At most this many runner Lambdas at once (SQS event source scaling). The account quota is 10 for ALL Lambdas."
+  type        = number
+  default     = 5
+
+  validation {
+    condition     = var.runner_max_concurrency >= 2 && var.runner_max_concurrency <= 5
+    error_message = "runner_max_concurrency must be 2-5 (AWS minimum is 2; above 5 risks the account limit of 10)."
+  }
+}
+
+variable "runner_timeout_seconds" {
+  description = "Max run time of one runner invocation (one check has a 10 s limit of its own)."
+  type        = number
+  default     = 30
+}
+
+variable "runner_memory_mb" {
+  description = "Memory for the runner Lambda."
+  type        = number
+  default     = 256
+}
+
