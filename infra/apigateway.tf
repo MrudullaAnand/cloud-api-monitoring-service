@@ -7,16 +7,23 @@ resource "aws_apigatewayv2_api" "http" {
 
   # Browsers ask "may this web site call you?" (CORS) before the real request. API Gateway answers
   # those questions itself, without calling the Lambda and without a token.
-  dynamic "cors_configuration" {
-    for_each = length(var.cors_allowed_origins) > 0 ? [1] : []
-    content {
-      allow_origins  = var.cors_allowed_origins
-      allow_methods  = ["GET", "POST", "PATCH", "DELETE", "OPTIONS"]
-      allow_headers  = ["authorization", "content-type"]
-      expose_headers = ["x-request-id"]
-      max_age        = 3600
-    }
+  cors_configuration {
+    allow_origins  = local.cors_origins
+    allow_methods  = ["GET", "POST", "PATCH", "DELETE", "OPTIONS"]
+    allow_headers  = ["authorization", "content-type"]
+    expose_headers = ["x-request-id"]
+    max_age        = 3600
   }
+}
+
+locals {
+  # Phase 5: the CloudFront site, plus the Vite dev server only if allow_localhost_cors = true,
+  # plus any extra origins from cors_allowed_origins. Exact addresses only, no wildcards.
+  cors_origins = distinct(concat(
+    ["https://${aws_cloudfront_distribution.web.domain_name}"],
+    var.allow_localhost_cors ? ["http://localhost:5173"] : [],
+    var.cors_allowed_origins,
+  ))
 }
 
 # Checks the token's signature (against Cognito's public keys), expiry, issuer and audience.

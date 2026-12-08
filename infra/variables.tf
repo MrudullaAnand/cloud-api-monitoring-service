@@ -57,9 +57,15 @@ variable "log_retention_days" {
 # ---------- API Gateway ----------
 
 variable "cors_allowed_origins" {
-  description = "Web sites (origins) allowed to call the API from a browser. Empty list = CORS off. Phase 5 adds the real site."
+  description = "EXTRA web sites (origins) allowed to call the API from a browser. The CloudFront site is always allowed."
   type        = list(string)
-  default     = ["http://localhost:5173"]
+  default     = []
+}
+
+variable "allow_localhost_cors" {
+  description = "Also allow http://localhost:5173 (npm run web:dev) to call the real API. Keep false unless developing."
+  type        = bool
+  default     = false
 }
 
 variable "api_throttle_rate" {
@@ -146,3 +152,16 @@ variable "runner_memory_mb" {
   default     = 256
 }
 
+
+# ---------- Phase 5: web pages ----------
+
+variable "web_price_class" {
+  description = "CloudFront edge locations. PriceClass_100 (Europe + North America) is the cheapest."
+  type        = string
+  default     = "PriceClass_100"
+
+  validation {
+    condition     = contains(["PriceClass_100", "PriceClass_200", "PriceClass_All"], var.web_price_class)
+    error_message = "web_price_class must be PriceClass_100, PriceClass_200 or PriceClass_All."
+  }
+}

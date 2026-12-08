@@ -11,7 +11,7 @@ output "user_pool_id" {
 }
 
 output "app_client_id" {
-  description = "Cognito app client id (APP_CLIENT_ID for get-token and the Phase 5 web pages)"
+  description = "Cognito app client id (APP_CLIENT_ID for get-token; also in the site's /config.json)"
   value       = aws_cognito_user_pool_client.web.id
 }
 
@@ -77,4 +77,21 @@ output "schedule_on" {
 output "demo_target_url" {
   description = "Public URL of the demo target API (ends with /)"
   value       = aws_lambda_function_url.demo_target.function_url
+}
+
+# ---------- Phase 5 ----------
+
+output "web_url" {
+  description = "Open this in a browser: the web pages (HTTPS, CloudFront)"
+  value       = "https://${aws_cloudfront_distribution.web.domain_name}"
+}
+
+output "web_bucket_name" {
+  description = "Private S3 bucket with the built web pages (scripts/deploy-web.ps1 uploads to it)"
+  value       = aws_s3_bucket.web.bucket
+}
+
+output "cloudfront_distribution_id" {
+  description = "CloudFront distribution id (deploy-web.ps1 clears its cache after an upload)"
+  value       = aws_cloudfront_distribution.web.id
 }
