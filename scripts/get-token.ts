@@ -1,7 +1,7 @@
 // Signs in with email + password and prints ONLY the ID token, so you can store it in a variable:
 //
-//   PowerShell: $env:TOKEN = npm run -s get-token -- --email alice@example.com --password '...'
-//   bash:       export TOKEN=$(npm run -s get-token -- --email alice@example.com --password '...')
+//   PowerShell: $env:TOKEN = npx tsx scripts/get-token.ts --email alice@example.com --password '...'
+//   bash:       export TOKEN=$(npx tsx scripts/get-token.ts --email alice@example.com --password '...')
 //
 // (You can put the password in COGNITO_PASSWORD instead of --password.)
 // Why the ID token and not the access token? The ID token carries the email and cognito:groups

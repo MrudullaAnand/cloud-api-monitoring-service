@@ -2,7 +2,7 @@
   "name": "api-monitor",
   "version": "0.1.0",
   "private": true,
-  "description": "Serverless API testing and monitoring service (course project). Phase 3: API on AWS (Cognito, API Gateway, Lambda, DynamoDB).",
+  "description": "Serverless API testing and monitoring service (course project). Phase 4: timer, queue, runner container, alerts, demo target.",
   "type": "module",
   "engines": {
     "node": ">=22"
@@ -17,7 +17,9 @@
     "smoke": "tsx scripts/smoke.ts",
     "create-test-user": "tsx scripts/create-test-user.ts",
     "make-admin": "tsx scripts/make-admin.ts",
-    "get-token": "tsx scripts/get-token.ts"
+    "get-token": "tsx scripts/get-token.ts",
+    "seed-demo": "tsx scripts/seed-demo.ts",
+    "smoke:phase4": "tsx scripts/smoke-phase4.ts"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1186.0",

@@ -22,7 +22,7 @@ export function fromEnv(name: "USER_POOL_ID" | "APP_CLIENT_ID"): string {
 /** --email is required by every script; --password is optional. */
 export function readArgs(): { email: string; password: string | undefined } {
   const { values } = parseArgs({ options: { email: { type: "string" }, password: { type: "string" } } });
-  if (!values.email) fail("Missing --email, e.g. npm run <script> -- --email alice@example.com");
+  if (!values.email) fail("Missing --email, e.g. npx tsx scripts/<script>.ts --email alice@example.com");
   return { email: values.email, password: values.password ?? process.env["COGNITO_PASSWORD"] };
 }
 

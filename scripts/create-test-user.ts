@@ -1,6 +1,6 @@
 // Creates a Cognito user that can sign in straight away, and puts them in the "user" group.
 //
-//   npm run create-test-user -- --email alice@example.com [--password 'Some-long-Passw0rd']
+//   npx tsx scripts/create-test-user.ts --email alice@example.com [--password 'Some-long-Passw0rd']
 //
 // No password given -> a random one is generated and printed ONCE. No email is sent
 // (MessageAction SUPPRESS), so this works with fake addresses too.
@@ -41,4 +41,4 @@ await cognito.send(new AdminAddUserToGroupCommand({ UserPoolId: poolId, Username
 
 console.log(`Created ${email} in group "user".`);
 if (!given) console.log(`Password (shown once, store it somewhere safe): ${password}`);
-console.log(`Next: npm run -s get-token -- --email ${email} --password '<password>'`);
+console.log(`Next: npx tsx scripts/get-token.ts --email ${email} --password '<password>'`);

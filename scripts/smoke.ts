@@ -2,7 +2,7 @@
 // It creates one check, reads it back in every way, then deletes it again.
 //
 //   BASE_URL   the api_url Terraform output, e.g. https://abc123.execute-api.eu-north-1.amazonaws.com
-//   TOKEN      an ID token of a NORMAL user (not an admin)  (npm run -s get-token ...)
+//   TOKEN      an ID token of a NORMAL user (not an admin)  (npx tsx scripts/get-token.ts ...)
 //   ADMIN_TOKEN optional: an ID token of an admin  (then the admin routes are tested too)
 //
 //   npm run smoke

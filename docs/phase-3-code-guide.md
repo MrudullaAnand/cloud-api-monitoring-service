@@ -278,13 +278,16 @@ $env:USER_POOL_ID  = terraform -chdir=infra output -raw user_pool_id
 $env:APP_CLIENT_ID = terraform -chdir=infra output -raw app_client_id
 $env:BASE_URL      = terraform -chdir=infra output -raw api_url
 
-npm run create-test-user -- --email alice@example.com     # prints a generated password once
-npm run create-test-user -- --email root@example.com
-npm run make-admin -- --email root@example.com
+npx tsx scripts/create-test-user.ts --email alice@example.com     # prints a generated password once
+npx tsx scripts/create-test-user.ts --email root@example.com
+npx tsx scripts/make-admin.ts --email root@example.com
 
-$env:TOKEN       = npm run -s get-token -- --email alice@example.com --password '<alice password>'
-$env:ADMIN_TOKEN = npm run -s get-token -- --email root@example.com  --password '<root password>'
+$env:TOKEN       = npx tsx scripts/get-token.ts --email alice@example.com --password '<alice password>'
+$env:ADMIN_TOKEN = npx tsx scripts/get-token.ts --email root@example.com  --password '<root password>'
 ```
+
+Note: in PowerShell, `npm run <script> -- --flag` does NOT pass the flags on, so the scripts
+are started with `npx tsx scripts/<file>.ts --flag` instead.
 
 bash version of the variables: `export USER_POOL_ID=$(terraform -chdir=infra output -raw user_pool_id)`
 and so on.
