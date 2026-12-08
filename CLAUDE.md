@@ -82,4 +82,23 @@ No AI/LLM features anywhere. Everything must be free-tier friendly.
   - Open items: limit-check race (two parallel POSTs) -> DynamoDB conditional counter (Phase 3);
     concurrent duplicate jobs -> conditional put on result (Phase 4); CORS headers (Phase 5);
     admin health/list use scans (fine for course scale, revisit Phase 7).
-- Phase 3: not started (needs AWS account, AWS CLI, Terraform, budget alarm).
+- **Phase 3 (code done, 2026-12-08; not yet applied by the owner): first AWS slice.**
+  - `infra/` Terraform (aws provider 6.x): 6 DynamoDB tables (PROVISIONED 2/2), Cognito (Lite,
+    no-secret client, groups user/admin), HTTP API + JWT authorizer + 13 routes, API Lambda
+    (Node 22 arm64, esbuild bundle from `npm run build:lambda`). `terraform plan`: 32 to add.
+  - `src/aws/dynamo-store.ts`, `src/lambda/{api,http-api,no-queue}.ts`, scripts
+    (create-test-user, make-admin, get-token, smoke, build-lambda). 264 tests.
+  - Guide: `docs/phase-3-code-guide.md`.
+  - Decisions to remember:
+    - NEVER run `terraform apply`/`destroy`; the owner does. init/validate/fmt/plan are fine.
+    - Region eu-north-1 (Free plan lock). Lambda concurrency quota is 10: no reserved concurrency.
+    - Store has `createCheck(check, maxChecks)` (atomic limit via `checkCount` on the users item,
+      conditional UpdateItem, then conditional Put; compensating -1 on failure) and
+      `putResultIfAbsent` (worker uses it). No DynamoDB transactions (dynalite cannot run them).
+    - Store contract tests run on InMemoryStore and DynamoStore via dynalite (`tests/dynamo-local.ts`
+      holds a copy of the table keys: keep it in sync with `infra/dynamodb.tf`).
+    - Lambda identity only from `requestContext.authorizer.jwt.claims`; groups arrive as "[user admin]".
+      Use the ID token (has email + groups). DEV_AUTH is never read in Lambda.
+    - checks GSI `due-index` (dueKey="due" + nextRunAt) for the dispatcher; results LSI `by-time`.
+  - Open items: Phase 4 dispatcher must update nextRunAt conditionally (check still exists);
+    admin scans -> CloudWatch metrics (Phase 7); API Gateway's own errors are `{message}` (Phase 5 UI).
