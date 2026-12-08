@@ -120,6 +120,7 @@ test("sign out clears every stored token", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   await expect(page.getByRole("status")).toHaveText("You are signed out.");
   expect(await page.evaluate("sessionStorage.length")).toBe(0);
+  await expect.poll(() => mock.cognitoCalls.map((c) => c.target)).toContain("RevokeToken"); // refresh token revoked
   await page.goto("/#/usage");
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
 });

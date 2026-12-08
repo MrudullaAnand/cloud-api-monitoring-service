@@ -34,6 +34,7 @@ export function fakeJwt(user: MockUser, use: "id" | "access", expiresInSeconds =
     iat: now - 10,
     exp: now + expiresInSeconds,
     aud: CONFIG.app_client_id,
+    origin_jti: "fake-origin-jti", // real Cognito adds this when token revocation is on
   };
   return `${encode({ alg: "RS256", kid: "test" })}.${encode(payload)}.fake-signature`;
 }

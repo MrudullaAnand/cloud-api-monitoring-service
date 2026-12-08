@@ -27,7 +27,7 @@ No AI/LLM features anywhere. Everything must be free-tier friendly.
 - Node 22, TypeScript (strict, ESM, `NodeNext` imports with `.js` extensions), zod for validation.
 - `@playwright/test` is the test runner (plain Node tests and API tests; no browsers installed).
 - `tsx` runs scripts. Commands: `npm run typecheck`, `npm test`, `npm run test:api`, `npm run demo`,
-  `npm run dev` (needs `DEV_AUTH=true`).
+  `npm run dev` (needs `DEV_AUTH=true`), `npm run test:web` (browser tests), `npm run web:dev|web:build|web:preview`.
 - API handlers (`src/api/`) take an API Gateway proxy event and return `{ statusCode, headers, body }`;
   no web framework. Deps are injected via `createApi(deps)`.
 - Core logic lives in `src/core/` behind small interfaces (Store, Queue, Notifier) so in-memory
@@ -129,3 +129,30 @@ No AI/LLM features anywhere. Everything must be free-tier friendly.
     - Each Lambda has its own role; only wildcard = `<log-group-arn>:*`.
   - Open items: all alerts go to one inbox (per-user routing via SNS filter policies or SES later);
     arm64 runner untested; nothing verified on real AWS yet (run smoke-phase4 after deploy).
+- **Phase 5 (code done, 2026-12-08; not yet applied by the owner): web pages on S3 + CloudFront.**
+  - `web/` (Vite 7 + plain TS, hash router): pages signin, dashboard, check-form (new/edit,
+    templates), check-detail (stats + SVG chart), usage, admin-users, admin-health. Cognito SRP via
+    `amazon-cognito-identity-js`, tokens in sessionStorage, one refresh + retry on 401.
+    `errors.ts` normaliseError() handles `{error:{code,message}}` AND API Gateway's `{message}`.
+    `dom.ts` h() is the only way to build HTML (text nodes; no innerHTML anywhere in web/src).
+  - `infra/web.tf`: private bucket (OAC, SSE-S3, no versioning), CloudFront (redirect-to-https,
+    http2and3, PriceClass_100, CachingOptimized, security headers policy), `config.json` written by
+    Terraform. API CORS = CloudFront origin (+ localhost:5173 only if `allow_localhost_cors`).
+    Outputs web_url, web_bucket_name, cloudfront_distribution_id. Plan from empty: 68 to add.
+  - `scripts/deploy-web.ps1` (OWNER runs): build, sync with explicit Content-Type, assets 1 year,
+    index.html no-cache + last, never touches config.json, invalidates / /index.html /config.json.
+  - Tests: `npm test` 329 (Node); `npm run test:web` 42 browser tests + 1 skipped deployed E2E
+    (`playwright.web.config.ts`, vite preview with the production CSP, fake API + fake Cognito
+    via page.route in `tests/web/mock-backend.ts`). Needs `npx playwright install chromium`.
+  - Guide: `docs/phase-5-code-guide.md`.
+  - Decisions to remember:
+    - NEVER apply/destroy, upload to S3 or invalidate CloudFront. No API route added or changed.
+    - CSP connect-src uses `https://*.execute-api.<region>.amazonaws.com` (exact API address would
+      be a Terraform cycle with CORS); CORS itself is exact. CSP is duplicated in web.tf and
+      web/vite.config.ts; `tests/web-csp.spec.ts` keeps them identical.
+    - Hash routing, so no CloudFront SPA fallback. `cors_allowed_origins` now = extra origins ([]).
+    - Field errors in the form come from parsing "path: message; ..." of 400 validation_error.
+    - CloudFront is listed for Free plan accounts (not Lambda@Edge, not flat-rate plans); creation
+      itself not verified. Real SRP, real CORS and real CSP only proven by the E2E test.
+  - Open items: per-user alert routing; forgot-password/sign-up in UI; admin scans (Phase 7);
+    exact CSP needs a custom API domain or two-step apply.
