@@ -105,6 +105,19 @@ for (const impl of implementations) {
         expect(await store.claimSlot("c2", "2026-11-25T10:00:00.000Z")).toBe(true);
       });
 
+      test("updateNextRunAt moves an existing check and never re-creates a deleted one", async () => {
+        const store = await makeStore();
+        await store.putCheck(makeCheck({ id: "c1" }));
+        expect(await store.updateNextRunAt("alice", "c1", "2026-11-25T10:30:00.000Z")).toBe(true);
+        expect((await store.getCheck("alice", "c1"))!.nextRunAt).toBe("2026-11-25T10:30:00.000Z");
+        expect((await store.getCheck("alice", "c1"))!.name).toBe("Homepage"); // other fields untouched
+
+        await store.deleteCheck("alice", "c1");
+        expect(await store.updateNextRunAt("alice", "c1", "2026-11-25T10:35:00.000Z")).toBe(false);
+        expect(await store.getCheck("alice", "c1")).toBeUndefined();
+        expect(await store.updateNextRunAt("bob", "c1", "2026-11-25T10:35:00.000Z")).toBe(false); // other user's key
+      });
+
       test("parallel claims of the same slot: exactly one wins", async () => {
         const store = await makeStore();
         const claims = await Promise.all(Array.from({ length: 5 }, () => store.claimSlot("c1", "2026-11-25T10:00:00.000Z")));
@@ -224,6 +237,33 @@ for (const impl of implementations) {
         await store.putResult(makeResult({ slot, correlationId: "old" }));
         now = new Date("2027-01-01T00:00:00.000Z");
         expect(await store.putResultIfAbsent(makeResult({ slot, correlationId: "new", expiresAt: 1_900_000_000 }))).toBe(true);
+      });
+
+      test("claimAlert: only the first claim wins; release lets a retry claim again", async () => {
+        const store = await makeStore({ now: () => day });
+        const slot = "2026-11-25T10:00:00.000Z";
+        expect(await store.claimAlert("alice", "check-1", slot)).toBe(false); // no result yet
+        await store.putResult(makeResult({ slot, passed: false }));
+        expect(await store.claimAlert("alice", "check-1", slot)).toBe(true);
+        expect(await store.claimAlert("alice", "check-1", slot)).toBe(false);
+        expect(await store.claimAlert("bob", "check-1", slot)).toBe(false); // other user's key
+        await store.releaseAlert("alice", "check-1", slot);
+        expect(await store.claimAlert("alice", "check-1", slot)).toBe(true);
+      });
+
+      test("claimAlert: parallel claims, exactly one wins; the result itself is unchanged", async () => {
+        const store = await makeStore({ now: () => day });
+        const result = makeResult({ passed: false, reason: "boom" });
+        await store.putResult(result);
+        const claims = await Promise.all(Array.from({ length: 5 }, () => store.claimAlert("alice", "check-1", result.slot)));
+        expect(claims.filter(Boolean)).toHaveLength(1);
+        expect(await store.getResult("alice", "check-1", result.slot)).toEqual(result); // no alertClaimedAt leaking
+      });
+
+      test("releaseAlert on a missing result does nothing (and creates nothing)", async () => {
+        const store = await makeStore({ now: () => day });
+        await store.releaseAlert("alice", "check-1", "2026-11-25T10:00:00.000Z");
+        expect(await store.getResult("alice", "check-1", "2026-11-25T10:00:00.000Z")).toBeUndefined();
       });
 
       test("listRecentResults returns the newest first, up to the limit", async () => {

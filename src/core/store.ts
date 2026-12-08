@@ -60,6 +60,11 @@ export interface Store {
   getCheck(userId: string, checkId: string): Promise<Check | undefined>;
   listChecks(userId: string): Promise<Check[]>;
   deleteCheck(userId: string, checkId: string): Promise<boolean>;
+  /**
+   * Moves one check's nextRunAt, but ONLY if the check still exists (it may have been deleted
+   * while the dispatcher was running). Returns false, and creates nothing, if it is gone.
+   */
+  updateNextRunAt(userId: string, checkId: string, nextRunAt: string): Promise<boolean>;
   /** All checks (any user) with nextRunAt <= now. Used only by the dispatcher. */
   listDueChecks(now: Date): Promise<Check[]>;
 
@@ -71,6 +76,13 @@ export interface Store {
   /** Saves a result only if this check + slot has none yet. Returns false if one was already there. */
   putResultIfAbsent(result: Result): Promise<boolean>;
   getResult(userId: string, checkId: string, slot: string): Promise<Result | undefined>;
+  /**
+   * "The alert for this result is being sent." True only for the FIRST caller, and only if the
+   * result exists. The result key (userId + checkId + slot) is the alert's dedupe key.
+   */
+  claimAlert(userId: string, checkId: string, slot: string): Promise<boolean>;
+  /** Undo claimAlert when sending failed, so a retry can send the alert. */
+  releaseAlert(userId: string, checkId: string, slot: string): Promise<void>;
   /** Results for one check between from and to (inclusive), oldest first. Expired results are hidden. */
   listResults(userId: string, checkId: string, from: Date, to: Date): Promise<Result[]>;
   /** The newest `limit` results for one check, newest first. */
@@ -101,6 +113,7 @@ export class InMemoryStore implements Store {
   private results = new Map<string, Result>(); // key "userId#checkId#slot"
   private usage = new Map<string, Usage>(); // key "userId#month"
   private slots = new Set<string>(); // key "checkId#slot"
+  private alertClaims = new Set<string>(); // key "userId#checkId#slot"
   private heartbeats = new Map<string, Heartbeat>();
   private now: () => Date;
 
@@ -140,6 +153,12 @@ export class InMemoryStore implements Store {
   async listChecks(userId: string) {
     return [...this.checks.values()].filter((c) => c.userId === userId).map(copy);
   }
+  async updateNextRunAt(userId: string, checkId: string, nextRunAt: string) {
+    const check = this.checks.get(`${userId}#${checkId}`);
+    if (!check) return false;
+    check.nextRunAt = nextRunAt;
+    return true;
+  }
   async deleteCheck(userId: string, checkId: string) {
     return this.checks.delete(`${userId}#${checkId}`);
   }
@@ -157,13 +176,24 @@ export class InMemoryStore implements Store {
 
   // ----- results -----
   async putResult(result: Result) {
-    this.results.set(`${result.userId}#${result.checkId}#${result.slot}`, copy(result));
+    const key = `${result.userId}#${result.checkId}#${result.slot}`;
+    this.results.set(key, copy(result));
+    this.alertClaims.delete(key); // a replaced result is a new item (same as DynamoDB PutItem)
   }
   async putResultIfAbsent(result: Result) {
     const existing = this.results.get(`${result.userId}#${result.checkId}#${result.slot}`);
     if (existing && !this.isExpired(existing)) return false;
     await this.putResult(result);
     return true;
+  }
+  async claimAlert(userId: string, checkId: string, slot: string) {
+    const key = `${userId}#${checkId}#${slot}`;
+    if (!(await this.getResult(userId, checkId, slot)) || this.alertClaims.has(key)) return false;
+    this.alertClaims.add(key);
+    return true;
+  }
+  async releaseAlert(userId: string, checkId: string, slot: string) {
+    this.alertClaims.delete(`${userId}#${checkId}#${slot}`);
   }
   async getResult(userId: string, checkId: string, slot: string) {
     const result = this.results.get(`${userId}#${checkId}#${slot}`);

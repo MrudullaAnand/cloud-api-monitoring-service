@@ -4,7 +4,8 @@
 // Tables (created by infra/dynamodb.tf; the test copy is in tests/dynamo-local.ts, keep them in sync):
 //   users      PK userId                  (+ checkCount: how many checks the user has, for the limit)
 //   checks     PK userId, SK id           (+ dueKey = "due", GSI "due-index": dueKey + nextRunAt)
-//   results    PK pk = "userId#checkId", SK slot   (LSI "by-time": pk + timestamp; TTL expiresAt)
+//   results    PK pk = "userId#checkId", SK slot   (LSI "by-time": pk + timestamp; TTL expiresAt;
+//                                                  + alertClaimedAt once the alert is being sent)
 //   usage      PK userId, SK month
 //   slots      PK checkId, SK slot        (TTL expiresAt: a claim is only needed for a day)
 //   heartbeats PK name
@@ -172,6 +173,23 @@ export class DynamoStore implements Store {
     await this.changeCheckCount(userId, -1);
     return true;
   }
+  async updateNextRunAt(userId: string, checkId: string, nextRunAt: string) {
+    try {
+      await this.db.send(
+        new UpdateCommand({
+          TableName: this.tables.checks,
+          Key: { userId, id: checkId },
+          UpdateExpression: "SET nextRunAt = :next",
+          ConditionExpression: "attribute_exists(id)", // never re-create a check deleted meanwhile
+          ExpressionAttributeValues: { ":next": nextRunAt },
+        }),
+      );
+      return true;
+    } catch (error) {
+      if (isConditionFailed(error)) return false;
+      throw error;
+    }
+  }
   async listDueChecks(now: Date) {
     // ISO timestamps sort correctly as text, so "nextRunAt <= now" works on strings.
     const items = await this.queryAll({
@@ -239,6 +257,35 @@ export class DynamoStore implements Store {
       if (isConditionFailed(error)) return false;
       throw error;
     }
+  }
+  async claimAlert(userId: string, checkId: string, slot: string) {
+    try {
+      await this.db.send(
+        new UpdateCommand({
+          TableName: this.tables.results,
+          Key: { pk: resultPk(userId, checkId), slot },
+          UpdateExpression: "SET alertClaimedAt = :now",
+          ConditionExpression: "attribute_exists(pk) AND attribute_not_exists(alertClaimedAt) AND expiresAt > :nowSec",
+          ExpressionAttributeValues: { ":now": this.now().toISOString(), ":nowSec": this.nowSeconds() },
+        }),
+      );
+      return true;
+    } catch (error) {
+      if (isConditionFailed(error)) return false;
+      throw error;
+    }
+  }
+  async releaseAlert(userId: string, checkId: string, slot: string) {
+    await this.db.send(
+      new UpdateCommand({
+        TableName: this.tables.results,
+        Key: { pk: resultPk(userId, checkId), slot },
+        UpdateExpression: "REMOVE alertClaimedAt",
+        ConditionExpression: "attribute_exists(pk)", // do not create an empty item
+      }),
+    ).catch((error: unknown) => {
+      if (!isConditionFailed(error)) throw error;
+    });
   }
   async getResult(userId: string, checkId: string, slot: string) {
     const { Item } = await this.db.send(
@@ -399,7 +446,7 @@ function toResultItem(result: Result): Item {
   return { ...result, pk: resultPk(result.userId, result.checkId) };
 }
 function toResult(item: Item): Result {
-  const { pk: _pk, ...result } = item;
+  const { pk: _pk, alertClaimedAt: _alertClaimedAt, ...result } = item;
   return result as Result;
 }
 
