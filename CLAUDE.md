@@ -100,5 +100,32 @@ No AI/LLM features anywhere. Everything must be free-tier friendly.
     - Lambda identity only from `requestContext.authorizer.jwt.claims`; groups arrive as "[user admin]".
       Use the ID token (has email + groups). DEV_AUTH is never read in Lambda.
     - checks GSI `due-index` (dueKey="due" + nextRunAt) for the dispatcher; results LSI `by-time`.
-  - Open items: Phase 4 dispatcher must update nextRunAt conditionally (check still exists);
-    admin scans -> CloudWatch metrics (Phase 7); API Gateway's own errors are `{message}` (Phase 5 UI).
+  - Open items: admin scans -> CloudWatch metrics (Phase 7); API Gateway's own errors are
+    `{message}` (Phase 5 UI). (The conditional nextRunAt item was closed in Phase 4.)
+- **Phase 4 (code done, 2026-12-08; not yet applied by the owner): timer, queue, runner, alerts, demo target.**
+  - Lambdas: `src/lambda/{dispatcher,runner,demo-target}.ts` (lazy env init; `create*Handler(deps)`
+    for tests). `src/aws/{sqs-queue,sns-notifier}.ts`. Runner = container image
+    (`docker/runner/Dockerfile`, Lambda Node 22 base + `dist/lambda-runner`), pushed by the OWNER with
+    `scripts/build-and-push-runner.ps1`. Scripts: seed-demo, smoke-phase4, demo-target-mode. 319 tests.
+  - Terraform: sqs.tf (DLQ, 3 receives, visibility 6x runner timeout), sns.tf (email `alert_email`,
+    must be confirmed), ecr.tf (immutable, keep 3), dispatcher.tf (rate(5 minutes)), runner.tf
+    (created only when `runner_image_uri` set; ESM batch 1, max concurrency var 2-5, enabled =
+    schedule_enabled), demo_target.tf (Function URL NONE + 2 permissions). Plan: 57 / 59 to add.
+    First deploy = 3 steps (-target ECR, push, full apply). Keep alert_email + runner_image_uri in
+    git-ignored `infra/terraform.tfvars`.
+  - Guide: `docs/phase-4-code-guide.md`.
+  - Decisions to remember:
+    - NEVER run terraform apply/destroy or docker push. docker build is fine.
+    - Worker order: run -> putResultIfAbsent -> runs+1 only if saved -> claimAlert -> publish
+      (releaseAlert + throw on failure) -> alerts+1 -> delete. Alerts at most once per
+      userId#checkId#slot (`alertClaimedAt` attribute on the result item). DLQ = system failure.
+    - Each job: own `correlationId` + shared `dispatchId` per dispatcher run (owner asked for one ID
+      per run; per-job IDs kept because of existing tests/CLAUDE.md — owner to confirm).
+    - Runner HTTP = undici (v7; v8 needs Node 22.19) with DNS pinning via Agent `connect.lookup`;
+      NOT Playwright request (cannot pin IPs). `resolveSafeTarget` + `RunOptions.resolve` for tests.
+    - Runner image/function architecture x86_64 by default (`runner_architecture`); build with
+      `--platform linux/amd64 --provenance=false`.
+    - In PowerShell `npm run X -- --flag` drops flags: document `npx tsx scripts/X.ts --flag`.
+    - Each Lambda has its own role; only wildcard = `<log-group-arn>:*`.
+  - Open items: all alerts go to one inbox (per-user routing via SNS filter policies or SES later);
+    arm64 runner untested; nothing verified on real AWS yet (run smoke-phase4 after deploy).
